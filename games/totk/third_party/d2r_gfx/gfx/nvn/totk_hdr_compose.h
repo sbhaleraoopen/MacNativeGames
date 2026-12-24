@@ -147,6 +147,103 @@ static inline NSString *botw_hdr_compose_source(NSString *source) {
       "        out.m_34.xyz = hdr_scene_map(float3(_57*hdrConfig.color.y+_63,_59*hdrConfig.color.y+_65,_61*hdrConfig.color.y+_71), float3(0.2989000082,(*spvDescriptorSet0.fp_c1)._m0[0].x,(*spvDescriptorSet0.fp_c1)._m0[0].y), (*spvDescriptorSet0.fp_c1)._m0[0].z, (*spvDescriptorSet0.fp_c3)._m0[0].xy, hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n    }\n";
     return [s stringByReplacingOccurrencesOfString:anchor withString:[body stringByAppendingString:anchor]];
 }
+/* Ocarina of Time's compose 99d1ecbf: colour matrix(scene, slot 0) + pow(bloom, slot 1), times the exposure c3[3].z, then
+ * x(2.51x+0.03)/(x(2.43x+0.59)+0.14) per channel, cut at 1 (Narkowicz's ACES fit). The twin draws the same up to the pivot;
+ * above it the curve goes on along its tangent instead of flattening, and the shared shoulder bounds it to the display.
+ * Lights are then pushed further (oot_light, oot_glow).
+ * Hue and purity come from the SDR colour as in TOTK's; the game's saturation is in its matrix, so that step is left out. */
+#define OOT_HDR_COMPOSE_KEY "99d1ecbf2947464bac4f9c0e3d25869a285691217cfd76e57e386f74a64e26f6-"
+static inline NSString *oot_hdr_scene_msl(void) {
+    NSString *s=totk_hdr_scene_msl();
+    NSRange from=[s rangeOfString:@"    float y=dot(raw,weights),sdrY=hdr_curve(y);\n"], to=[s rangeOfString:@"    float3 wide=max(hdr_2020(color),float3(0));\n"];
+    NSRange fn=[s rangeOfString:@"float3 hdr_scene_map(float3 raw,float3 weights,float gradeWeight,float2 grade,float peak,"];
+    if(from.location==NSNotFound || to.location==NSNotFound || fn.location==NSNotFound || to.location<from.location)return nil;
+    s=[s stringByReplacingCharactersInRange:NSMakeRange(from.location,to.location-from.location) withString:
+        @"    float3 donor=clamp(oot_curve(raw),0.0,1.0);\n"
+        "    float3 knee=float3(chroma.z);\n"
+        "    float3 color=select(oot_curve(raw),oot_curve(knee)+oot_slope(knee)*(raw-knee),raw>knee);\n"
+        "    // The SDR hue and purity only where the two curves part.\n"
+        "    color=mix(color,hdr_mb_donor(color,donor,chroma.w,art.x),smoothstep(chroma.z,1.0,max(raw.r,max(raw.g,raw.b))));\n"
+        "    color=oot_glow(color,art.z,light);\n"];
+    return [s stringByReplacingCharactersInRange:fn withString:
+        @"float3 oot_curve(float3 x) { return x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14); }\n"
+        "float3 oot_slope(float3 x) {\n"
+        "    float3 d=x*(2.43*x+0.59)+0.14;\n"
+        "    return ((5.02*x+0.03)*d-x*(2.51*x+0.03)*(4.86*x+0.59))/(d*d);\n"
+        "}\n"
+        "// The game lights its scenes for SDR: flames and lamps are only 1 to 3 times white, stars a third of it. Whatever\n"
+        "// is above 0.55 is stretched a little; a light (oot_light: x a dot, y a larger one) far more, and the more the brighter\n"
+        "// it is, so a gleam fades into its metal. The other two channels go with the brightest: the hue stays.\n"
+        "float3 oot_glow(float3 c,float strength,float2 light) {\n"
+        "    float m=max(c.r,max(c.g,c.b)),over=max(m-0.55,0.0),l=min(m,1.5);\n"
+        "    return c*(1.0+strength*(0.7*over*sqrt(over)+max(3.0*light.x*sqrt(l),3.5*light.y*pow(l,1.2)))/max(m,0.02));\n"
+        "}\n"
+        "// The scene at uv, drawn as the compose draws it but without the bloom.\n"
+        "float3 oot_color(texture2d<float> scene,sampler s,float2 uv,constant float4* c) {\n"
+        "    float4 v=float4(scene.sample(s,uv,level(0)).xyz,1.0);\n"
+        "    float3 x=min(max(float3(dot(v,c[0]),dot(v,c[1]),dot(v,c[2])),float3(0))*c[3].z,float3(100));\n"
+        "    return select(oot_curve(x),oot_curve(float3(0.4))+oot_slope(float3(0.4))*(x-0.4),x>0.4);\n"
+        "}\n"
+        "float oot_max(float3 c) { return max(c.r,max(c.g,c.b)); }\n"
+        "// Point i of n on a circle around uv, in steps of a full turn; the radius in lines of a 1440-line picture.\n"
+        "float3 oot_tap(texture2d<float> scene,sampler s,float2 uv,constant float4* c,float radius,float i,float n) {\n"
+        "    float2 unit=float2(float(scene.get_height())/float(scene.get_width()),1.0)*(radius/1440.0);\n"
+        "    float a=i*6.283185307/n;\n"
+        "    return oot_color(scene,s,uv+unit*float2(cos(a),sin(a)),c);\n"
+        "}\n"
+        "// How much of a circle around the point is much darker than m, 0..1.\n"
+        "float oot_far(texture2d<float> scene,sampler s,float2 uv,constant float4* c,float m,float radius,float turn) {\n"
+        "    float dark=0.0;\n"
+        "    for(int i=0;i<8;i++)dark+=smoothstep(1.2,3.0,m/max(oot_max(oot_tap(scene,s,uv,c,radius,float(i)+turn,8.0)),0.02));\n"
+        "    return smoothstep(0.35,0.9,dark/8.0);\n"
+        "}\n"
+        "// Is this point part of a light? x: a dot: on an even, clearly blue background a star; anywhere\n"
+        "// else only when nearly white itself (a far lamp), or the grains of stone floors and walls and the links of chainmail\n"
+        "// glitter (the blue of a floor at dusk was up to 2.9 times its red, a night sky's 4 to 14). y: a nearly white spot with\n"
+        "// a much darker surrounding (a flame, Navi, a gleam), judged by the mean of the point's neighbourhood: judged by the\n"
+        "// point alone, the gleam on a guard's armour had a torn edge that jumped as he breathed. A lit wall, a cloud and the\n"
+        "// sky are neither.\n"
+        "float2 oot_light(texture2d<float> scene,sampler s,float2 uv,constant float4* c) {\n"
+        "    float m=oot_max(oot_color(scene,s,uv,c));float2 light=float2(0);\n"
+        "    if(m>0.12){\n"
+        "        float top=0.02,sum=0.0;\n"
+        "        for(int i=0;i<8;i++){float t=oot_max(oot_tap(scene,s,uv,c,6.0,float(i),8.0));top=max(top,t);sum+=t;}\n"
+        "        if(m>1.1*top){\n"
+        "            float3 ground=float3(0);\n"
+        "            for(int i=0;i<8;i++){float3 k=oot_tap(scene,s,uv,c,20.0,float(i)+0.5,8.0);float t=oot_max(k);top=max(top,t);sum+=t;ground+=k/8.0;}\n"
+        "            float sky=smoothstep(3.0,4.5,ground.b/max(ground.r,0.004))*smoothstep(0.12,0.25,ground.b);\n"
+        "            float star=sky*smoothstep(1.1,1.4,m/top)*smoothstep(0.12,0.25,m)*(1.0-smoothstep(1.2,1.5,top*16.0/max(sum,0.02)));\n"
+        "            light.x=max(star,smoothstep(1.4,2.0,m/top)*smoothstep(0.6,0.95,m));\n"
+        "        }\n"
+        "    }\n"
+        "    if(m>0.2){\n"
+        "        float mean=2.0*min(m,2.0);\n"
+        "        for(int i=0;i<6;i++)mean+=min(oot_max(oot_tap(scene,s,uv,c,5.0,float(i),6.0)),2.0)+min(oot_max(oot_tap(scene,s,uv,c,12.0,float(i)+0.5,6.0)),2.0);\n"
+        "        mean/=14.0;\n"
+        "        if(mean>0.45)light.y=max(oot_far(scene,s,uv,c,mean,80.0,0.0),oot_far(scene,s,uv,c,mean,200.0,0.5))*smoothstep(0.45,1.25,mean);\n"
+        "    }\n"
+        "    return light;\n"
+        "}\n"
+        "float3 hdr_scene_map(float3 raw,float2 light,float peak,"];
+}
+static inline NSString *oot_hdr_compose_source(NSString *source) {
+    NSString *anchor=@"    out.m_34.w = _80;";
+    for(NSString *need in @[anchor, @"float2 _246 = float2(_57, _59);", @"float4 _72 = spvDescriptorSet0.fp_t_tcb_8.sample(",
+        @"float _142 = _134 + _116;", @"float _146 = _136 + _128;", @"float _154 = _140 + _138;",
+        @"float _144 = _142 * (*spvDescriptorSet0.fp_c3)._m0[3].z;",
+        @"float _170 = fma(_144, 2.5099999904632568359375, 0.02999999932944774627685546875);",
+        @"float _148 = fma(_144, 2.4300000667572021484375, 0.589999973773956298828125);",
+        @"float _152 = fma(_144, _148, 0.14000000059604644775390625);",
+        @"float _184 = _176 * _162;", @"float _186 = precise::clamp(_184, 0.0, 1.0);",
+        @"    out.m_34.x = _186;", @"    out.m_34.y = _190;", @"    out.m_34.z = _194;"])
+        if(![source containsString:need])return nil;
+    NSString *msl=oot_hdr_scene_msl(), *s=totk_hdr_uniform(source);if(!s || !msl)return nil;
+    s=[s stringByReplacingOccurrencesOfString:@"using namespace metal;" withString:[@"using namespace metal;\n" stringByAppendingString:msl]];
+    NSString *body=@"    if (hdrConfig.display.x > 0.5) {\n"
+      "        out.m_34.xyz = hdr_scene_map((float3(_134,_136,_140)+float3(_116,_128,_138)*hdrConfig.color.y)*(*spvDescriptorSet0.fp_c3)._m0[3].z,\n"
+      "            hdrConfig.art.z > 0.0 ? oot_light(spvDescriptorSet0.fp_t_tcb_8, spvDescriptorSet0.fp_t_tcb_8Smplr, _246, (*spvDescriptorSet0.fp_c3)._m0) : float2(0), hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n    }\n";
+    return [s stringByReplacingOccurrencesOfString:anchor withString:[body stringByAppendingString:anchor]];
+}
 /* EASU's 1/3.5 input and 3.5 output scaling are retained; its final SDR bounds
  * are removed, including negative extended-sRGB channels. Edge weights retain
  * their original clamps. */
@@ -168,6 +265,8 @@ static inline int hdr_twin_kind(NSString *key) {
     return [key hasPrefix:@BOTW_HDR_COMPOSE_KEY] ? 1 : 0;
 #elif defined(GAME_BOTW)
     (void)key; return 0;
+#elif defined(GAME_OOT)
+    return [key hasPrefix:@OOT_HDR_COMPOSE_KEY] ? 1 : 0;
 #else
     return [key hasPrefix:@TOTK_HDR_COMPOSE_KEY] ? 1 : [key hasPrefix:@TOTK_HDR_POST_KEY] ? 2 : 0;
 #endif
@@ -175,6 +274,8 @@ static inline int hdr_twin_kind(NSString *key) {
 static inline NSString *hdr_twin_source(int kind, NSString *source) {
 #if defined(GAME_BOTW)
     return kind == 1 ? botw_hdr_compose_source(source) : nil;
+#elif defined(GAME_OOT)
+    return kind == 1 ? oot_hdr_compose_source(source) : nil;
 #else
     return kind == 1 ? totk_hdr_compose_source(source) : totk_hdr_post_source(source);
 #endif

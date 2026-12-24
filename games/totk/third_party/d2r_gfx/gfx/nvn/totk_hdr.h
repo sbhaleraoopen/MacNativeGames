@@ -9,8 +9,8 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
-/* The games whose Mac build has the HDR engine: TOTK (1.4.3 checks it at run time, totk_hdr_available) and Breath of
- * the Wild 1.9.0 (its compose f7ee6fe1, botw_hdr_compose_source). BotW 1.6.0 has none. */
+/* The games whose Mac build has the HDR engine: TOTK (1.4.3 checks it at run time, totk_hdr_available), Ocarina of
+ * Time (its compose 99d1ecbf, oot_hdr_compose_source) and Breath of the Wild 1.9.0 (f7ee6fe1, botw_hdr_compose_source). BotW 1.6.0 has none. */
 #if defined(__APPLE__) && TARGET_OS_OSX && (!defined(GAME_BOTW) || defined(GAME_BOTW190))
 #define TOTK_HDR_MAC 1
 #endif
@@ -33,7 +33,7 @@ extern int front_hdr_enabled(void) __attribute__((weak_import));
 static inline int totk_hdr_available(void) {
 #if defined(TOTK_HDR_MAC)
 #ifdef TOTK_HDR_FRONTEND
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_OOT)
     static _Atomic int cached=-1;int v=atomic_load(&cached);
     if(v<0){const char *e=getenv("TOTK_HDR_CONTROL");v=!(e && !strcmp(e,"0"));atomic_store(&cached,v);}return v;
 #else
@@ -62,15 +62,29 @@ enum {
     TOTK_HDR_PEAK, TOTK_HDR_GAME_WHITE, TOTK_HDR_UI_WHITE, TOTK_HDR_EXPOSURE,
     TOTK_HDR_HIGHLIGHTS, TOTK_HDR_SHADOWS, TOTK_HDR_CONTRAST, TOTK_HDR_SATURATION,
     TOTK_HDR_BLOOM, TOTK_HDR_SDR_PIVOT, TOTK_HDR_HUE, TOTK_HDR_PURITY,
-    TOTK_HDR_VANILLA_SATURATION, TOTK_HDR_PARAMETER_COUNT
+    TOTK_HDR_VANILLA_SATURATION,
+#ifdef GAME_OOT
+    TOTK_HDR_GLOW,   /* how far lights are pushed above SDR white (oot_glow) */
+#endif
+    TOTK_HDR_PARAMETER_COUNT
 };
 typedef struct { const char *file; float minimum, maximum, initial; } TotkHDRParameter;
+/* The scene value up to which HDR draws exactly what SDR draws. Ocarina of Time's curve is steeper than TOTK's (slope
+ * 1.5 at 0.18): carried on from there it would brighten the whole picture. At 0.4 the slope is 0.8 and SDR's output 0.54. */
+#ifdef GAME_OOT
+#define TOTK_HDR_PIVOT_INITIAL 0.4f
+#else
+#define TOTK_HDR_PIVOT_INITIAL 0.18f
+#endif
 static const TotkHDRParameter totk_hdr_parameters[TOTK_HDR_PARAMETER_COUNT]={
     {"hdr-peak.txt",0,16,0}, {"hdr-game-white.txt",0.25f,4,1}, {"hdr-ui-white.txt",0.25f,4,1},
     {"hdr-exposure.txt",-3,3,0}, {"hdr-highlights.txt",0.25f,2,1}, {"hdr-shadows.txt",0.25f,2,1},
     {"hdr-contrast.txt",0.5f,1.5f,1}, {"hdr-saturation.txt",0,2,1}, {"hdr-bloom.txt",0,2,1},
-    {"hdr-sdr-pivot.txt",0,0.6f,0.18f}, {"hdr-hue.txt",0,1,0.7f}, {"hdr-purity.txt",0,1,0.65f},
-    {"hdr-vanilla-saturation.txt",0,1,1}
+    {"hdr-sdr-pivot.txt",0,0.6f,TOTK_HDR_PIVOT_INITIAL}, {"hdr-hue.txt",0,1,0.7f}, {"hdr-purity.txt",0,1,0.65f},
+    {"hdr-vanilla-saturation.txt",0,1,1},
+#ifdef GAME_OOT
+    {"hdr-glow.txt",0,4,1.6f},
+#endif
 };
 typedef struct { float v[16]; } TotkHDRUniform;
 #if defined(TOTK_HDR_MAC) && !defined(TOTK_HDR_FRONTEND)
@@ -88,6 +102,12 @@ static inline float totk_hdr_uniform_snapshot(TotkHDRUniform *out,float headroom
     *out=(TotkHDRUniform){{enabled?1.0f:0.0f,peak/scene,scene/ui,ui,
         exp2f(p[TOTK_HDR_EXPOSURE]),p[TOTK_HDR_HIGHLIGHTS],p[TOTK_HDR_SHADOWS],p[TOTK_HDR_CONTRAST],
         p[TOTK_HDR_SATURATION],p[TOTK_HDR_BLOOM],p[TOTK_HDR_SDR_PIVOT],p[TOTK_HDR_HUE],
-        p[TOTK_HDR_PURITY],p[TOTK_HDR_VANILLA_SATURATION],0,0}};
+        p[TOTK_HDR_PURITY],p[TOTK_HDR_VANILLA_SATURATION],
+#ifdef GAME_OOT
+        p[TOTK_HDR_GLOW],
+#else
+        0,
+#endif
+        0}};
     return peak;
 }

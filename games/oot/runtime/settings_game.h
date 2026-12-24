@@ -213,7 +213,7 @@ static void settings_restore_start(void) {
  settingsRestoreTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;settings_restore_ready();}];
  [NSRunLoop.mainRunLoop addTimer:settingsRestoreTimer forMode:NSRunLoopCommonModes];
 }
-#define SETTINGS_HDR_ROWS 2   /* the effects page's HDR rows on 1.4.3 when HDR is available (settings_hdr_rows; PR #1129) */
+#define SETTINGS_HDR_ROWS 3   /* the effects page's HDR rows when HDR is available (settings_hdr_rows) */
 /* VR settings (zeldaVR; user 2026-10-26: "放在一个新设置 叫 vr设置里 可以选这几种分辨率"), shown while VR is on
    (TOTK_VR_CONTROL): the per-eye size the streamer sends to the headset. Picking one restarts the streamer the game
    runs (TOTK_VR_STREAMER) and the headset reconnects in a few seconds. Measured on a Quest 3: 1344x1408 and 1680x1760
@@ -726,10 +726,31 @@ static TOTKSettingRow *settings_aniso_row(void) {
  return settings_row(t,@[text(0),text(2),text(4),text(8),text(16)],@[@0,@2,@4,@8,@16],^int{return dm_gfx_aniso()<=1?0:dm_gfx_aniso();},^(int v){
   dm_gfx_aniso_set(v);settings_save_int("graphics-aniso.txt",v,"anisotropic filtering");});
 }
+#if !TARGET_OS_IPHONE
+/* HDR / EDR on the Mac: the switch and the game's brightness (its white in SDR-white units), as Tears of the Kingdom's
+   page has them, and how far lights go above white. Off by default. Saved in hdr.txt (on / off), hdr-game-white.txt and
+   hdr-glow.txt; the other tone-mapping values (totk_hdr.h) are set in their files. */
+static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
+ [rows addObject:settings_row(settings_text("HDR / EDR","HDR / EDR"),nil,nil,^int{return front_hdr_enabled();},^(int v){runtime_front_hdr_set(v);})];
+ int (^current)(void)=^int{return (int)lroundf(front_hdr_parameter(TOTK_HDR_GAME_WHITE)*1000);};
+ NSMutableArray<NSNumber *> *values=[@[@500,@750,@1000,@1500,@2000] mutableCopy];
+ if(![values containsObject:@(current())])[values addObject:@(current())];   /* a hand-written value is kept */
+ NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:[NSString stringWithFormat:@"%g×",v.intValue/1000.0]];
+ [rows addObject:settings_row(settings_text("HDR 游戏亮度","HDR game brightness"),choices,values,current,^(int v){front_hdr_parameter_save(TOTK_HDR_GAME_WHITE,v/1000.0f);})];
+ int (^glow)(void)=^int{return (int)lroundf(front_hdr_parameter(TOTK_HDR_GLOW)*1000);};
+ NSMutableArray<NSNumber *> *steps=[@[@0,@800,@1600,@3000] mutableCopy];
+ NSMutableArray<NSString *> *names=[@[settings_text("关","Off"),settings_text("低","Low"),settings_text("中","Medium"),settings_text("高","High")] mutableCopy];
+ if(![steps containsObject:@(glow())]){[steps addObject:@(glow())];[names addObject:[NSString stringWithFormat:@"%g",glow()/1000.0]];}
+ [rows addObject:settings_row(settings_text("HDR 灯光亮度","HDR light brightness"),names,steps,glow,^(int v){front_hdr_parameter_save(TOTK_HDR_GLOW,v/1000.0f);})];
+}
+#endif
 /* The effects page's "Reset to defaults" (user 2026-10-30): every row of the page back to the game's own, its file removed;
    a row the environment decides stays. */
 static void settings_effects_reset(void) {
  if(!getenv("TOTK_TAA")){taa_set(0);runtime_setting_remove("graphics-taa.txt");}
+#if !TARGET_OS_IPHONE
+ if(totk_hdr_available()){front_hdr_parameter_save(TOTK_HDR_GAME_WHITE,1);front_hdr_parameter_save(TOTK_HDR_GLOW,totk_hdr_parameters[TOTK_HDR_GLOW].initial);runtime_front_hdr_set(0);}
+#endif
 #ifdef SETTINGS_SSAO
  if(!dm_gfx_ssao_locked()&&dm_gfx_ssao_live()){settingsSsao=0;dm_gfx_ssao_set(0);runtime_setting_remove("ssao.txt");}
 #endif
@@ -883,6 +904,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^int{return taa_enabled();},^(int v){taa_set(v);settings_save_int("graphics-taa.txt",v,"edge smoothing");})];
  [rows addObject:settings_ssao_row()];
  [rows addObject:settings_aniso_row()];
+#if !TARGET_OS_IPHONE
+ if(totk_hdr_available())settings_hdr_rows(rows);
+#endif
  [rows addObjectsFromArray:settings_effect_rows()];
  for(NSUInteger i=0;i<rows.count;i++)rows[i].page=i<display?SETTINGS_PAGE_DISPLAY:i<input?SETTINGS_PAGE_INPUT:i<users?SETTINGS_PAGE_USERS:SETTINGS_PAGE_EFFECTS;
 #if SETTINGS_HAS_MODELS

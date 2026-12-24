@@ -100,7 +100,8 @@ static void hdr_shadow_copy(id<MTLTexture> src,id<MTLTexture> dst) {
     [e setViewport:(MTLViewport){0,0,dst.width,dst.height,0,1}];[e setRenderPipelineState:pso];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];m4_end(e);
 }
-static id<MTLTexture> hdr_shadow_make(id<MTLTexture> source) {
+/* fill 0: the caller overwrites the whole picture next, so the original is not copied in first. */
+static id<MTLTexture> hdr_shadow_make_fill(id<MTLTexture> source,int fill) {
     id<MTLTexture> parent=source.parentTexture;
     id<MTLTexture> base=parent && source.width==parent.width && source.height==parent.height?parent:source;
     if(!base || base.textureType!=MTLTextureType2D || base.mipmapLevelCount!=1 || base.sampleCount!=1 ||
@@ -128,10 +129,11 @@ static id<MTLTexture> hdr_shadow_make(id<MTLTexture> source) {
     }
     /* Keep untouched pixels on a partial first draw. The original remains a
      * compatible copy for all non-render consumers of the guest resource. */
-    hdr_shadow_copy(base,g_hdr_shadow[slot].texture);
+    if(fill)hdr_shadow_copy(base,g_hdr_shadow[slot].texture);
     g_hdr_shadow[slot].frame=frame;g_hdr_shadow[slot].used=++g_hdr_shadow_clock;
     return g_hdr_shadow[slot].texture;
 }
+static id<MTLTexture> hdr_shadow_make(id<MTLTexture> source) { return hdr_shadow_make_fill(source,1); }
 static void hdr_shadow_store_note(id<MTLTexture> base,id<MTLTexture> texture) {
     for(unsigned i=0;i<g_hdr_nstores;i++)if(g_hdr_stores[i].base==base)return;
     if(g_hdr_nstores<8){g_hdr_stores[g_hdr_nstores].base=base;g_hdr_stores[g_hdr_nstores++].texture=texture;}

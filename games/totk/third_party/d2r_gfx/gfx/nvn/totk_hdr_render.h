@@ -48,7 +48,11 @@ static void hdr_prepare_draw(NvProg *pr) {
         if(hdr_shadow_find((__bridge id<MTLTexture>)raw)){linked=YES;break;}
     }
     if(!origin && !linked)return;
-    if(hdr_shadow_make(dst)){g_hdr_draw_native=1;g_hdr_draw_rgb_only=dst.pixelFormat==MTLPixelFormatRG11B10Float;}
+    int fill=1;
+#ifdef GAME_OOT   /* its compose is one opaque draw over the whole of T */
+    if(origin && !(S.color.blend_en&1) && S.has_vp && S.vp[0][0]==0 && S.vp[0][1]==0 && S.vp[0][2]>=dst.width && S.vp[0][3]>=dst.height)fill=0;
+#endif
+    if(hdr_shadow_make_fill(dst,fill)){g_hdr_draw_native=1;g_hdr_draw_rgb_only=dst.pixelFormat==MTLPixelFormatRG11B10Float;}
 }
 /* Preserve the float canvas before the exact final copy writes to the 8-bit
  * sRGB swapchain. Never promote arbitrary guest textures or their CPU storage. */
@@ -57,6 +61,9 @@ static void hdr_capture(NvProg *pr) {
 #ifdef GAME_BOTW190   /* the canvas copy into the presented image (vertex e4b5b096, fragment ecb4242e: a plain nearest copy) */
     if(strncmp(pr->sh[1]->key,"ecb4242efaf4042be5db42db3b06b93d16e1087c47db79882dc534df9e646f73-",65) ||
        strncmp(pr->sh[0]->key,"e4b5b0967a3cd0b34a651ab97dd905f69265b56fc2adfbe154fcfb65b4287e76-",65))return;
+#elif defined(GAME_OOT)   /* the canvas, HUD and all, into the presented image */
+    if(strncmp(pr->sh[1]->key,"29e3c9dd92b8a571f159fe8badcc0b970df6b9025f738b490cb381cec90c0ee4-",65) ||
+       strncmp(pr->sh[0]->key,"a5b1bd74e47458d73560d1d592491d4bdadd644195cb09b774e181c9d5ea1ac8-",65))return;
 #else
     if(strncmp(pr->sh[1]->key,"dd3d1e0ebf73242845970b5655fac199a30f5acf747975c5e771caa49af8b12b-",65) ||
        strncmp(pr->sh[0]->key,"1a40e5f5ff257e13293c01b8e293a619d2ae8cdcffd8e4083e04dd7f59fd2273-",65))return;

@@ -91,6 +91,17 @@ static void netbp_publish_internal(void) {
     const void *mem = netbp_mem(tt);
     if (mem && netbp_region(mem, atomic_load(&g_cur_frame), &w, &h)) { atomic_store(&g_scene_w, (uint32_t)w); atomic_store(&g_scene_h, (uint32_t)h); }
 }
+/* HDR (totk_hdr.h): the compose writes T's FP16 companion, and O has to get it from there: the plain copy and MetalFX's
+   picture below come from the 8..11-bit original, which ends at SDR white. O's companion is made here; the HUD's draws
+   then go into it (hdr_prepare_draw) and hdr_capture keeps it for the screen. A frame where the network itself runs has
+   none and is shown in SDR. */
+static id<MTLTexture> netbp_hdr_t(id<MTLTexture> t) { return hdr_shadow_enabled() ? hdr_shadow_find(t) : nil; }
+static int netbp_hdr_copy(id<MTLTexture> from, id<MTLTexture> o, NSUInteger w, NSUInteger h) {
+    id<MTLTexture> to = from ? hdr_shadow_make_fill(o, w < o.width || h < o.height) : nil;
+    if (!to) return 0;
+    enc_b_copy_texture(blit(), from, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), to, 0, 0, MTLOriginMake(0, 0, 0));
+    return 1;
+}
 /* 1: this dispatch is skipped or replaced; 0: it runs as usual. Called on the replay thread before the dispatch. */
 /* The UI of a frame (2026-11-09, the aspect ratio's UI squeeze): the draws into O, the canvas the network writes, after the
    network in the same frame (nh1's frame log: every draw on the canvas after it is a HUD quad). Recorded whether or not
@@ -204,7 +215,9 @@ static int netbp_dispatch(NvShader *cs) {
         if (g_nb_ready) { g_nb_skip_frame = f; return 1; } return 0; }
     if (!strncmp(cs->key, NB_MIX_KEY, 16)) {
         int tt = netbp_tid(NB_T_SLOT, 0), tc = netbp_tid(NB_C_SLOT, 1);
-        g_nb_t = netbp_tex(tt, 0); g_nb_t_mem = tt ? netbp_mem(tt) : NULL;
+        g_nb_t = netbp_tex(tt, 0);
+        if (tt && hdr_shadow_enabled()) { registry_lock(); id<MTLTexture> guest = tex_by_id(tt); if (hdr_shadow_find(guest)) g_nb_t = guest; registry_unlock(); }   // HDR: T itself, not the companion a sampler gets
+        g_nb_t_mem = tt ? netbp_mem(tt) : NULL;
         g_nb_c_serial = tc ? netbp_serial(tc) : 0; g_nb_mix_frame = f;
         return g_nb_skip_frame == f;
     }
@@ -223,6 +236,7 @@ static int netbp_dispatch(NvShader *cs) {
         if (!skipping) { if (!g_nb_ready) MLOG("[net-bypass] network %.16s at the canvas size %lux%lu (format %lu): copying T to O from the next frame", cs->key, (unsigned long)cw, (unsigned long)ch, (unsigned long)o.pixelFormat); g_nb_ready = g_nb_ready_copy = 1; return 0; }
         rp_end();
         enc_b_copy_texture(blit(), t, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(cw, ch, 1), o, 0, 0, MTLOriginMake(0, 0, 0));
+        netbp_hdr_copy(netbp_hdr_t(t), o, cw, ch);
         if (++g_nb_copied == 1 || g_nb_copied % 300 == 0) MLOG("[net-bypass] copied %llu frames 1:1 (%lux%lu)", (unsigned long long)g_nb_copied, (unsigned long)cw, (unsigned long)ch);
         return 1;
     }
@@ -241,6 +255,11 @@ static int netbp_dispatch(NvShader *cs) {
     }
     rp_end(); blit_close(); rs_sync();   // MetalFX encodes on the command buffer itself
     pt_mark(g_cb, 'X', nil);
+    id<MTLTexture> ht = netbp_hdr_t(t), hw = ht ? mfxup_encode_ex(MFXUP_DOCKED, g_cb, ht, cw, ch, nil, o.width, o.height, MFXUP_HDR) : nil;
+    if (hw) {   // HDR: MetalFX scales the FP16 picture; O itself gets the same one, cut at SDR white
+        mfxup_queue_residency();
+        if (netbp_hdr_copy(hw, o, o.width, o.height)) { hdr_shadow_copy(hdr_shadow_find(o), o); g_nb_done++; return 1; }
+    }
     id<MTLTexture> w = mfxup_encode_ex(MFXUP_DOCKED, g_cb, t, cw, ch, g_nb_own ? nil : o, o.width, o.height, MFXUP_PERCEPTUAL);
     if (w && g_nb_own) {
         if (w.pixelFormat != o.pixelFormat) { MLOG("【红】[net-bypass] MetalFX's own texture is format %lu, O is %lu: no copy; the game's network stays", (unsigned long)w.pixelFormat, (unsigned long)o.pixelFormat); g_nb_gave_up = 1; w = nil; }
