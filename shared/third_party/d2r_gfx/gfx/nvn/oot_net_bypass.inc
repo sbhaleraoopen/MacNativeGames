@@ -161,7 +161,7 @@ static int netbp_movie_upscale(NvShader *cs, mvbp *m, int o_slot, uint64_t f) {
         return 0;
     }
     if (bad) { mvbp_failed(m); g_mv_fail++; MLOG("【红】[net-bypass] movie frame %llu: %s after skipping the network; the game's upscale ran on its previous output", (unsigned long long)f, bad); return 0; }
-    rp_end(); blit_close(); rs_sync();   // MetalFX encodes on the command buffer itself
+    rp_end(); blit_close(); rs_sync(); oot_bar_foreign();   // MetalFX encodes on the command buffer itself
     pt_mark(g_cb, 'X', nil);
     id<MTLTexture> w = mfxup_encode_ex(MFXUP_DOCKED, g_cb, t, t.width, t.height, g_mv_own ? nil : o, o.width, o.height, MFXUP_PERCEPTUAL);
     if (w && g_mv_own) {
@@ -254,7 +254,7 @@ static int netbp_dispatch(NvShader *cs) {
         if (g_nb_ready) MLOG("[net-bypass] scaler ready (%s); replacing from the next frame", g_nb_own ? "own texture + copy" : "direct");
         return 0;
     }
-    rp_end(); blit_close(); rs_sync();   // MetalFX encodes on the command buffer itself
+    rp_end(); blit_close(); rs_sync(); oot_bar_foreign();   // MetalFX encodes on the command buffer itself
     pt_mark(g_cb, 'X', nil);
     id<MTLTexture> ht = netbp_hdr_t(t), hw = ht ? mfxup_encode_ex(MFXUP_DOCKED, g_cb, ht, cw, ch, nil, o.width, o.height, MFXUP_HDR) : nil;
     if (hw) {   // HDR: MetalFX scales the FP16 picture; O itself gets the same one, cut at SDR white
